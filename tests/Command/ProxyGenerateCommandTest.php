@@ -40,7 +40,11 @@ class ProxyGenerateCommandTest extends TestCase
         );
 
         $application = new Application();
-        $application->add($command);
+        // addCommand() was introduced in symfony/console 7.4 and replaces the
+        // add() method removed in Symfony 8.0; fall back for 6.x/<7.4.
+        method_exists($application, 'addCommand')
+            ? $application->addCommand($command)
+            : $application->add($command);
 
         $command = $application->find('sybase:proxy:generate');
         $commandTester = new CommandTester($command);

@@ -29,7 +29,11 @@ class OrmCommandAdapterTest extends TestCase
         $adapter = new OrmCommandAdapter($ormCommand, 'sybase:fake:command');
 
         $application = new Application();
-        $application->add($adapter);
+        // addCommand() was introduced in symfony/console 7.4 and replaces the
+        // add() method removed in Symfony 8.0; fall back for 6.x/<7.4.
+        method_exists($application, 'addCommand')
+            ? $application->addCommand($adapter)
+            : $application->add($adapter);
 
         $command = $application->find('sybase:fake:command');
         $commandTester = new CommandTester($command);
