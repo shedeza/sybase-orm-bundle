@@ -9,12 +9,14 @@ use SybaseORM\Bundle\CacheWarmer\ProxyCacheWarmer;
 use SybaseORM\Bundle\Command\InstallCommand;
 use SybaseORM\Bundle\Command\ProxyGenerateCommand;
 use SybaseORM\Bundle\DependencyInjection\SybaseORMExtension;
+use SybaseORM\Connection\ConnectionManager;
 use SybaseORM\Connection\ConnectionManagerInterface;
 use SybaseORM\Dialect\DialectInterface;
 use SybaseORM\Hook\HookDispatcher;
 use SybaseORM\Hydrator\HydratorInterface;
 use SybaseORM\Instrumentation\OrmInstrumentationInterface;
 use SybaseORM\Metadata\MetadataReaderInterface;
+use SybaseORM\ORM\EntityManager;
 use SybaseORM\ORM\EntityManagerInterface;
 use SybaseORM\ORM\EntityManagerRegistry;
 use SybaseORM\ORM\IdentityMapInterface;
@@ -227,6 +229,105 @@ final class SybaseORMExtensionTest extends TestCase
 
         $this->assertTrue($this->container->hasDefinition(\SybaseORM\ORM\InheritanceHandler::class));
         $this->assertTrue($this->container->hasDefinition(\SybaseORM\ORM\EntityValidator::class));
+    }
+
+    public function testUrlConnectionWithYamlReadOnlyEnforcesReadOnly(): void
+    {
+        $this->extension->load([
+            [
+                'connections' => [
+                    'nomina' => [
+                        'url' => 'sybase://sa:pass@localhost:5000/nomina',
+                        'read_only' => true,
+                    ],
+                ],
+            ],
+        ], $this->container);
+
+        $this->container->getDefinition('sybase_orm.connection_manager.nomina')->setPublic(true);
+        $this->container->compile();
+
+        /** @var ConnectionManager $connectionManager */
+        $connectionManager = $this->container->get('sybase_orm.connection_manager.nomina');
+        $this->assertTrue($connectionManager->isReadOnly());
+    }
+
+    public function testUrlConnectionWithQueryStringReadOnlyRemainsReadOnlyWhenYamlFalseOrOmitted(): void
+    {
+        $this->extension->load([
+            [
+                'connections' => [
+                    'nomina_false' => [
+                        'url' => 'sybase://sa:pass@localhost:5000/nomina?read_only=true',
+                        'read_only' => false,
+                    ],
+                    'nomina_omitted' => [
+                        'url' => 'sybase://sa:pass@localhost:5000/nomina?read_only=true',
+                    ],
+                ],
+            ],
+        ], $this->container);
+
+        $this->container->getDefinition('sybase_orm.connection_manager.nomina_false')->setPublic(true);
+        $this->container->getDefinition('sybase_orm.connection_manager.nomina_omitted')->setPublic(true);
+        $this->container->compile();
+
+        /** @var ConnectionManager $cmFalse */
+        $cmFalse = $this->container->get('sybase_orm.connection_manager.nomina_false');
+        /** @var ConnectionManager $cmOmitted */
+        $cmOmitted = $this->container->get('sybase_orm.connection_manager.nomina_omitted');
+
+        $this->assertTrue($cmFalse->isReadOnly());
+        $this->assertTrue($cmOmitted->isReadOnly());
+    }
+
+    public function testUrlConnectionWithoutReadOnlyIsWritable(): void
+    {
+        $this->extension->load([
+            [
+                'connections' => [
+                    'nomina' => [
+                        'url' => 'sybase://sa:pass@localhost:5000/nomina',
+                    ],
+                ],
+            ],
+        ], $this->container);
+
+        $this->container->getDefinition('sybase_orm.connection_manager.nomina')->setPublic(true);
+        $this->container->compile();
+
+        /** @var ConnectionManager $connectionManager */
+        $connectionManager = $this->container->get('sybase_orm.connection_manager.nomina');
+        $this->assertFalse($connectionManager->isReadOnly());
+    }
+
+    public function testMultiConnectionEntityManagersReceiveConnectionName(): void
+    {
+        $this->extension->load([
+            [
+                'connections' => [
+                    'default' => ['url' => 'sybase://u:p@h:5000/db1'],
+                    'rhbdd01' => ['url' => 'sybase://u:p@h:5000/db2'],
+                ],
+            ],
+        ], $this->container);
+
+        foreach (['default', 'rhbdd01'] as $name) {
+            $definition = $this->container->getDefinition('sybase_orm.entity_manager.' . $name);
+            $this->assertContains(
+                ['setConnectionName', [$name]],
+                $definition->getMethodCalls(),
+                \sprintf('EntityManager for "%s" should call setConnectionName("%s").', $name, $name),
+            );
+        }
+
+        $this->container->compile();
+
+        foreach (['default', 'rhbdd01'] as $name) {
+            /** @var EntityManager $em */
+            $em = $this->container->get('sybase_orm.entity_manager.' . $name);
+            $this->assertSame($name, $em->getConnectionName());
+        }
     }
 
     private function loadWithDefaultConnection(): void

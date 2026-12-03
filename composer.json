@@ -2,11 +2,11 @@
     "name": "shedeza/sybase-orm-bundle",
     "description": "Symfony Bundle integration for shedeza/sybase-orm",
     "type": "symfony-bundle",
-    "version": "2.5.0",
+    "version": "2.6.0",
     "license": "MIT",
     "require": {
         "php": "^8.1",
-        "shedeza/sybase-orm": "^3.6|^4.0",
+        "shedeza/sybase-orm": "^4.4.1",
         "symfony/config": "^6.0|^7.0|^8.0",
         "symfony/dependency-injection": "^6.0|^7.0|^8.0",
         "symfony/framework-bundle": "^6.0|^7.0|^8.0",
@@ -15,7 +15,7 @@
         "symfony/http-kernel": "^6.0|^7.0|^8.0"
     },
     "conflict": {
-        "shedeza/sybase-orm": "<3.6"
+        "shedeza/sybase-orm": "<4.4.1"
     },
     "autoload": {
         "psr-4": {

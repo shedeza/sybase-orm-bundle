@@ -142,17 +142,26 @@ final class SybaseORMExtension extends Extension
 
     /**
      * Factory to create ConnectionManager from a URL string.
+     *
+     * Combines the YAML `read_only` flag with any `?read_only=` query parameter
+     * using restrictive OR logic so neither source can silently disable read-only mode.
      */
     public static function createConnectionManagerFromUrl(
         string $url,
         bool $charsetConversion = false,
         ?LoggerInterface $logger = null,
         ?OrmInstrumentationInterface $instrumentation = null,
+        bool $readOnly = false,
     ): ConnectionManager {
         $config = ConnectionUrlParser::parse($url);
 
         if ($charsetConversion) {
             $config['charset_conversion'] = true;
+        }
+
+        // Restrictive merge: YAML read_only: true or URL ?read_only=true enforces read-only mode
+        if ($readOnly) {
+            $config['read_only'] = true;
         }
 
         return new ConnectionManager($config, $logger, $instrumentation);
@@ -485,6 +494,7 @@ final class SybaseORMExtension extends Extension
                 $connectionConfig['charset_conversion'] ?? false,
                 $loggerRef,
                 $instrumentationRef,
+                $connectionConfig['read_only'] ?? false,
             ]);
         } else {
             $connConfig = [
@@ -598,6 +608,8 @@ final class SybaseORMExtension extends Extension
         ]);
         $emDef->setPublic(true);
         $emDef->addMethodCall('setEntityDirectories', [$globalConfig['entity_directories']]);
+        // Bind each EntityManager to its connection name so entity discovery and operations are isolated per connection
+        $emDef->addMethodCall('setConnectionName', [$name]);
         $container->setDefinition('sybase_orm.entity_manager' . $suffix, $emDef);
 
         // 7. Aliases for the default connection
