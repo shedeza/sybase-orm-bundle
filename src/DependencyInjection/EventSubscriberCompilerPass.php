@@ -28,6 +28,7 @@ final class EventSubscriberCompilerPass implements CompilerPassInterface
 {
     public const TAG_EVENT_SUBSCRIBER = 'sybase_orm.event_subscriber';
     public const TAG_FLUSH_SUBSCRIBER = 'sybase_orm.flush_subscriber';
+    public const TAG_STATEMENT_SUBSCRIBER = 'sybase_orm.statement_subscriber';
 
     public function process(ContainerBuilder $container): void
     {
@@ -39,6 +40,7 @@ final class EventSubscriberCompilerPass implements CompilerPassInterface
 
         $taggedEventSubscribers = $container->findTaggedServiceIds(self::TAG_EVENT_SUBSCRIBER);
         $taggedFlushSubscribers = $container->findTaggedServiceIds(self::TAG_FLUSH_SUBSCRIBER);
+        $taggedStatementSubscribers = $container->findTaggedServiceIds(self::TAG_STATEMENT_SUBSCRIBER);
         $attachSymfonyBridge = $container->hasDefinition(SymfonyEventDispatcherSubscriber::class)
             && $container->has(EventDispatcherInterface::class)
             && !isset($taggedEventSubscribers[SymfonyEventDispatcherSubscriber::class]);
@@ -58,6 +60,17 @@ final class EventSubscriberCompilerPass implements CompilerPassInterface
 
                 $failurePolicy = $tags[0]['failure_policy'] ?? HookDispatcher::FAILURE_POLICY_PROPAGATE;
                 $hookDispatcherDef->addMethodCall('addFlushSubscriber', [new Reference($subscriberId), $failurePolicy]);
+            }
+
+            foreach ($taggedStatementSubscribers as $subscriberId => $tags) {
+                // HookDispatcher::addSubscriber() already registers StatementSubscriberInterface
+                // instances in $statementSubscribers, so skip dual-interface services here.
+                if (isset($taggedEventSubscribers[$subscriberId])) {
+                    continue;
+                }
+
+                $failurePolicy = $tags[0]['failure_policy'] ?? HookDispatcher::FAILURE_POLICY_PROPAGATE;
+                $hookDispatcherDef->addMethodCall('addStatementSubscriber', [new Reference($subscriberId), $failurePolicy]);
             }
 
             // Attach the Symfony EventDispatcher bridge only when a PSR-14 dispatcher

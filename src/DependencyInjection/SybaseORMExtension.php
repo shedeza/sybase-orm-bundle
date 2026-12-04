@@ -24,6 +24,7 @@ use SybaseORM\Hook\AuditSubscriber;
 use SybaseORM\Hook\EventSubscriberInterface;
 use SybaseORM\Hook\FlushEventSubscriberInterface;
 use SybaseORM\Hook\HookDispatcher;
+use SybaseORM\Hook\StatementSubscriberInterface;
 use SybaseORM\Hydrator\Hydrator;
 use SybaseORM\Hydrator\HydratorInterface;
 use SybaseORM\Instrumentation\InstrumentationCollector;
@@ -298,12 +299,14 @@ final class SybaseORMExtension extends Extension
 
     private function registerHookDispatcherAutoconfiguration(ContainerBuilder $container, array $config): void
     {
-        // Autoconfigure custom EventSubscriberInterface and FlushEventSubscriberInterface
-        // implementations so they are automatically tagged and wired by EventSubscriberCompilerPass.
+        // Autoconfigure custom EventSubscriberInterface, FlushEventSubscriberInterface, and
+        // StatementSubscriberInterface implementations so they are automatically wired.
         $container->registerForAutoconfiguration(EventSubscriberInterface::class)
             ->addTag(EventSubscriberCompilerPass::TAG_EVENT_SUBSCRIBER);
         $container->registerForAutoconfiguration(FlushEventSubscriberInterface::class)
             ->addTag(EventSubscriberCompilerPass::TAG_FLUSH_SUBSCRIBER);
+        $container->registerForAutoconfiguration(StatementSubscriberInterface::class)
+            ->addTag(EventSubscriberCompilerPass::TAG_STATEMENT_SUBSCRIBER);
 
         if ($config['audit']['enabled'] ?? false) {
             $auditDef = new Definition(AuditSubscriber::class, [
@@ -532,6 +535,7 @@ final class SybaseORMExtension extends Extension
             $connDef = new Definition(ConnectionManager::class, [$connConfig, $loggerRef, $instrumentationRef]);
         }
         $connDef->setPublic(false);
+        $connDef->addMethodCall('setHookDispatcher', [new Reference('sybase_orm.hook_dispatcher' . $suffix)]);
 
         $retryConfig = $connectionConfig['retry'] ?? [];
         if ($retryConfig['enabled'] ?? false) {

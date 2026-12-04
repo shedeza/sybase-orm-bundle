@@ -12,6 +12,8 @@ use SybaseORM\Hook\EventSubscriberInterface;
 use SybaseORM\Hook\FlushEvent;
 use SybaseORM\Hook\FlushEventSubscriberInterface;
 use SybaseORM\Hook\HookDispatcher;
+use SybaseORM\Hook\StatementExecutedEvent;
+use SybaseORM\Hook\StatementSubscriberInterface;
 use SybaseORM\Hook\SymfonyEventDispatcherSubscriber;
 use SybaseORM\Metadata\MetadataReader;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
@@ -118,6 +120,53 @@ final class EventSubscriberCompilerPassTest extends TestCase
         $dispatcher->dispatchFlush(new FlushEvent(FlushEvent::POST_FLUSH));
 
         $this->assertSame(1, DummyDualSubscriber::$postFlushCalls);
+    }
+
+    public function testStatementOnlySubscriberIsRegisteredViaAddStatementSubscriber(): void
+    {
+        $container = new ContainerBuilder();
+        $container->setDefinition(HookDispatcher::class, new Definition(HookDispatcher::class, [
+            new Definition(MetadataReader::class),
+        ]))->setPublic(true);
+
+        $stmtDef = new Definition(DummyStatementSubscriber::class);
+        $stmtDef->addTag('sybase_orm.statement_subscriber');
+        $container->setDefinition(DummyStatementSubscriber::class, $stmtDef);
+
+        $container->addCompilerPass(new EventSubscriberCompilerPass());
+        $container->compile();
+
+        DummyStatementSubscriber::$statementCalls = 0;
+
+        /** @var HookDispatcher $dispatcher */
+        $dispatcher = $container->get(HookDispatcher::class);
+        $dispatcher->dispatchStatement(new StatementExecutedEvent('UPDATE t SET a = 1', [], 1));
+
+        $this->assertSame(1, DummyStatementSubscriber::$statementCalls);
+    }
+
+    public function testDualStatementSubscriberIsNotDoubleRegistered(): void
+    {
+        $container = new ContainerBuilder();
+        $container->setDefinition(HookDispatcher::class, new Definition(HookDispatcher::class, [
+            new Definition(MetadataReader::class),
+        ]))->setPublic(true);
+
+        $dualDef = new Definition(DummyDualStatementSubscriber::class);
+        $dualDef->addTag('sybase_orm.event_subscriber');
+        $dualDef->addTag('sybase_orm.statement_subscriber');
+        $container->setDefinition(DummyDualStatementSubscriber::class, $dualDef);
+
+        $container->addCompilerPass(new EventSubscriberCompilerPass());
+        $container->compile();
+
+        DummyDualStatementSubscriber::$statementCalls = 0;
+
+        /** @var HookDispatcher $dispatcher */
+        $dispatcher = $container->get(HookDispatcher::class);
+        $dispatcher->dispatchStatement(new StatementExecutedEvent('DELETE FROM t WHERE id = ?', [1], 1));
+
+        $this->assertSame(1, DummyDualStatementSubscriber::$statementCalls);
     }
 
     public function testMultipleHookDispatchersReceiveSubscribers(): void
@@ -268,6 +317,33 @@ final class DummyDualSubscriber implements EventSubscriberInterface, FlushEventS
     }
 
     public function onRollback(FlushEvent $event): void {}
+}
+
+final class DummyStatementSubscriber implements StatementSubscriberInterface
+{
+    public static int $statementCalls = 0;
+
+    public function onStatementExecuted(StatementExecutedEvent $event): void
+    {
+        self::$statementCalls++;
+    }
+}
+
+final class DummyDualStatementSubscriber implements EventSubscriberInterface, StatementSubscriberInterface
+{
+    public static int $statementCalls = 0;
+
+    public function getSubscribedEvents(): array
+    {
+        return ['PostPersist'];
+    }
+
+    public function onEvent(object $entity, string $hookType): void {}
+
+    public function onStatementExecuted(StatementExecutedEvent $event): void
+    {
+        self::$statementCalls++;
+    }
 }
 
 final class DummyPsrEventDispatcher implements EventDispatcherInterface

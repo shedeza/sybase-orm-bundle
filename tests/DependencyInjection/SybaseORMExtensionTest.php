@@ -155,6 +155,10 @@ final class SybaseORMExtensionTest extends TestCase
         $this->assertTrue(
             $autoconfigured[\SybaseORM\Hook\FlushEventSubscriberInterface::class]->hasTag('sybase_orm.flush_subscriber'),
         );
+        $this->assertArrayHasKey(\SybaseORM\Hook\StatementSubscriberInterface::class, $autoconfigured);
+        $this->assertTrue(
+            $autoconfigured[\SybaseORM\Hook\StatementSubscriberInterface::class]->hasTag('sybase_orm.statement_subscriber'),
+        );
     }
 
     public function testParametersAreStored(): void
@@ -441,6 +445,19 @@ final class SybaseORMExtensionTest extends TestCase
 
         $def = $this->container->getDefinition('sybase_orm.cmd.cache_clear.inner');
         $this->assertNull($def->getArgument(1));
+    }
+
+    public function testConnectionManagerReceivesHookDispatcher(): void
+    {
+        $this->loadWithDefaultConnection();
+
+        $connDef = $this->container->getDefinition('sybase_orm.connection_manager.default');
+        $calls = $connDef->getMethodCalls();
+        $hookCalls = array_filter($calls, static fn(array $call): bool => $call[0] === 'setHookDispatcher');
+
+        $this->assertCount(1, $hookCalls);
+        $firstCall = array_values($hookCalls)[0];
+        $this->assertSame('sybase_orm.hook_dispatcher.default', (string) $firstCall[1][0]);
     }
 
     private function loadWithDefaultConnection(): void
