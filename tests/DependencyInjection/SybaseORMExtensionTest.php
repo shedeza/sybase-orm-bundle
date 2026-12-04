@@ -138,7 +138,23 @@ final class SybaseORMExtensionTest extends TestCase
     {
         $this->loadWithDefaultConnection();
 
-        $this->assertTrue($this->container->hasDefinition(HookDispatcher::class));
+        $this->assertTrue($this->container->has(HookDispatcher::class));
+        $this->assertTrue($this->container->hasDefinition('sybase_orm.hook_dispatcher.default'));
+    }
+
+    public function testEventSubscriberAutoconfigurationIsRegistered(): void
+    {
+        $this->loadWithDefaultConnection();
+
+        $autoconfigured = $this->container->getAutoconfiguredInstanceof();
+        $this->assertArrayHasKey(\SybaseORM\Hook\EventSubscriberInterface::class, $autoconfigured);
+        $this->assertTrue(
+            $autoconfigured[\SybaseORM\Hook\EventSubscriberInterface::class]->hasTag('sybase_orm.event_subscriber'),
+        );
+        $this->assertArrayHasKey(\SybaseORM\Hook\FlushEventSubscriberInterface::class, $autoconfigured);
+        $this->assertTrue(
+            $autoconfigured[\SybaseORM\Hook\FlushEventSubscriberInterface::class]->hasTag('sybase_orm.flush_subscriber'),
+        );
     }
 
     public function testParametersAreStored(): void
@@ -328,6 +344,103 @@ final class SybaseORMExtensionTest extends TestCase
             $em = $this->container->get('sybase_orm.entity_manager.' . $name);
             $this->assertSame($name, $em->getConnectionName());
         }
+    }
+
+    public function testMultiConnectionHookDispatchersAreIsolated(): void
+    {
+        $this->extension->load([
+            [
+                'connections' => [
+                    'default' => ['url' => 'sybase://u:p@h:5000/db1'],
+                    'rhbdd01' => ['url' => 'sybase://u:p@h:5000/db2'],
+                ],
+            ],
+        ], $this->container);
+
+        $this->container->getDefinition('sybase_orm.hook_dispatcher.default')->setPublic(true);
+        $this->container->getDefinition('sybase_orm.hook_dispatcher.rhbdd01')->setPublic(true);
+        $this->container->compile();
+
+        /** @var HookDispatcher $hdDefault */
+        $hdDefault = $this->container->get('sybase_orm.hook_dispatcher.default');
+        /** @var HookDispatcher $hdRhbdd */
+        $hdRhbdd = $this->container->get('sybase_orm.hook_dispatcher.rhbdd01');
+
+        $this->assertNotSame($hdDefault, $hdRhbdd);
+        $this->assertSame('default', $hdDefault->getConnectionName());
+        $this->assertSame('rhbdd01', $hdRhbdd->getConnectionName());
+    }
+
+    public function testAuditSubscriberIsRegisteredWhenEnabled(): void
+    {
+        $this->extension->load([
+            [
+                'connection' => ['url' => 'sybase://sa:pass@localhost:5000/testdb'],
+                'audit' => [
+                    'enabled' => true,
+                    'failure_policy' => 'isolate',
+                ],
+            ],
+        ], $this->container);
+
+        $this->assertTrue($this->container->hasDefinition(\SybaseORM\Hook\AuditSubscriber::class));
+        $def = $this->container->getDefinition(\SybaseORM\Hook\AuditSubscriber::class);
+        $this->assertTrue($def->hasTag('sybase_orm.event_subscriber'));
+        $tags = $def->getTag('sybase_orm.event_subscriber');
+        $this->assertSame('isolate', $tags[0]['failure_policy'] ?? null);
+    }
+
+    public function testRetryConnectionManagerWrapsConnectionWhenEnabled(): void
+    {
+        $this->extension->load([
+            [
+                'connection' => [
+                    'url' => 'sybase://sa:pass@localhost:5000/testdb',
+                    'retry' => [
+                        'enabled' => true,
+                        'max_retries' => 5,
+                        'delay_ms' => 250,
+                    ],
+                ],
+            ],
+        ], $this->container);
+
+        $this->assertTrue($this->container->hasDefinition('sybase_orm.connection_manager.default.inner'));
+        $def = $this->container->getDefinition('sybase_orm.connection_manager.default');
+        $this->assertSame(\SybaseORM\Connection\RetryConnectionManager::class, $def->getClass());
+        $this->assertSame(5, $def->getArgument(1));
+        $this->assertSame(250, $def->getArgument(2));
+    }
+
+    public function testCustomTypesAndOqlFunctionsAreRegistered(): void
+    {
+        $this->extension->load([
+            [
+                'connection' => ['url' => 'sybase://sa:pass@localhost:5000/testdb'],
+                'custom_types' => ['money_mx' => 'App\\Type\\MoneyType'],
+                'oql_functions' => ['YEAR' => 'DATEPART(yy, %s)'],
+            ],
+        ], $this->container);
+
+        $typeCasterDef = $this->container->getDefinition(\SybaseORM\Type\TypeCaster::class);
+        $this->assertContains(
+            ['registerType', ['money_mx', 'App\\Type\\MoneyType']],
+            $typeCasterDef->getMethodCalls(),
+        );
+
+        $emDef = $this->container->getDefinition('sybase_orm.entity_manager.default');
+        $this->assertContains(
+            ['registerOqlFunction', ['YEAR', 'DATEPART(yy, %s)']],
+            $emDef->getMethodCalls(),
+        );
+    }
+
+    public function testCacheClearCommandDoesNotDuplicateProxyDirectory(): void
+    {
+        $this->loadWithDefaultConnection();
+
+        $def = $this->container->getDefinition('sybase_orm.cmd.cache_clear.inner');
+        $this->assertNull($def->getArgument(1));
     }
 
     private function loadWithDefaultConnection(): void

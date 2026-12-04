@@ -17,8 +17,12 @@ use SybaseORM\Cache\RedisCacheAdapter;
 use SybaseORM\Connection\ConnectionManager;
 use SybaseORM\Connection\ConnectionManagerInterface;
 use SybaseORM\Connection\ConnectionUrlParser;
+use SybaseORM\Connection\RetryConnectionManager;
 use SybaseORM\Dialect\DialectInterface;
 use SybaseORM\Dialect\SybaseDialect;
+use SybaseORM\Hook\AuditSubscriber;
+use SybaseORM\Hook\EventSubscriberInterface;
+use SybaseORM\Hook\FlushEventSubscriberInterface;
 use SybaseORM\Hook\HookDispatcher;
 use SybaseORM\Hydrator\Hydrator;
 use SybaseORM\Hydrator\HydratorInterface;
@@ -72,11 +76,11 @@ final class SybaseORMExtension extends Extension
 
         // Register shared services
         $this->registerDialect($container);
-        $this->registerTypeCaster($container);
+        $this->registerTypeCaster($container, $config);
         $this->registerMetadataReader($container, $config);
         $this->registerProxyGenerator($container, $config);
         $this->registerInstrumentation($container);
-        $this->registerHookDispatcher($container);
+        $this->registerHookDispatcherAutoconfiguration($container, $config);
         $this->registerInheritanceHandler($container);
         $this->registerEntityValidator($container);
 
@@ -215,10 +219,15 @@ final class SybaseORMExtension extends Extension
         $container->setAlias(DialectInterface::class, SybaseDialect::class);
     }
 
-    private function registerTypeCaster(ContainerBuilder $container): void
+    private function registerTypeCaster(ContainerBuilder $container, array $config): void
     {
         $definition = new Definition(TypeCaster::class);
         $definition->setPublic(false);
+
+        foreach ($config['custom_types'] ?? [] as $typeName => $typeClass) {
+            $definition->addMethodCall('registerType', [(string) $typeName, $typeClass]);
+        }
+
         $container->setDefinition(TypeCaster::class, $definition);
         $container->setAlias(TypeCasterInterface::class, TypeCaster::class);
     }
@@ -287,13 +296,25 @@ final class SybaseORMExtension extends Extension
         }
     }
 
-    private function registerHookDispatcher(ContainerBuilder $container): void
+    private function registerHookDispatcherAutoconfiguration(ContainerBuilder $container, array $config): void
     {
-        $definition = new Definition(HookDispatcher::class, [
-            new Reference(MetadataReaderInterface::class),
-        ]);
-        $definition->setPublic(false);
-        $container->setDefinition(HookDispatcher::class, $definition);
+        // Autoconfigure custom EventSubscriberInterface and FlushEventSubscriberInterface
+        // implementations so they are automatically tagged and wired by EventSubscriberCompilerPass.
+        $container->registerForAutoconfiguration(EventSubscriberInterface::class)
+            ->addTag(EventSubscriberCompilerPass::TAG_EVENT_SUBSCRIBER);
+        $container->registerForAutoconfiguration(FlushEventSubscriberInterface::class)
+            ->addTag(EventSubscriberCompilerPass::TAG_FLUSH_SUBSCRIBER);
+
+        if ($config['audit']['enabled'] ?? false) {
+            $auditDef = new Definition(AuditSubscriber::class, [
+                new Reference(UnitOfWorkInterface::class, ContainerInterface::IGNORE_ON_INVALID_REFERENCE),
+            ]);
+            $auditDef->setPublic(false);
+            $auditDef->addTag(EventSubscriberCompilerPass::TAG_EVENT_SUBSCRIBER, [
+                'failure_policy' => $config['audit']['failure_policy'] ?? HookDispatcher::FAILURE_POLICY_PROPAGATE,
+            ]);
+            $container->setDefinition(AuditSubscriber::class, $auditDef);
+        }
     }
 
     private function registerInheritanceHandler(ContainerBuilder $container): void
@@ -379,7 +400,7 @@ final class SybaseORMExtension extends Extension
         // cache:clear (ORM native)
         $cacheClearOrmDef = new Definition(\SybaseORM\Console\Command\CacheClearCommand::class, [
             $config['proxy_directory'],
-            $config['proxy_directory'],
+            null,
         ]);
         $cacheClearOrmDef->setPublic(false);
         $container->setDefinition('sybase_orm.cmd.cache_clear.inner', $cacheClearOrmDef);
@@ -485,7 +506,7 @@ final class SybaseORMExtension extends Extension
         $loggerRef = new Reference(LoggerInterface::class, ContainerInterface::IGNORE_ON_INVALID_REFERENCE);
         $instrumentationRef = new Reference(OrmInstrumentationInterface::class);
 
-        // 1. ConnectionManager — now natively instrumented (no decorator needed)
+        // 1. ConnectionManager (optionally wrapped in RetryConnectionManager)
         if (isset($connectionConfig['url']) && $connectionConfig['url'] !== null) {
             $connDef = new Definition(ConnectionManager::class);
             $connDef->setFactory([self::class, 'createConnectionManagerFromUrl']);
@@ -511,7 +532,32 @@ final class SybaseORMExtension extends Extension
             $connDef = new Definition(ConnectionManager::class, [$connConfig, $loggerRef, $instrumentationRef]);
         }
         $connDef->setPublic(false);
-        $container->setDefinition('sybase_orm.connection_manager' . $suffix, $connDef);
+
+        $retryConfig = $connectionConfig['retry'] ?? [];
+        if ($retryConfig['enabled'] ?? false) {
+            $innerConnId = 'sybase_orm.connection_manager' . $suffix . '.inner';
+            $container->setDefinition($innerConnId, $connDef);
+
+            $retryDef = new Definition(RetryConnectionManager::class, [
+                new Reference($innerConnId),
+                $retryConfig['max_retries'] ?? 3,
+                $retryConfig['delay_ms'] ?? 100,
+                $loggerRef,
+            ]);
+            $retryDef->setPublic(false);
+            $container->setDefinition('sybase_orm.connection_manager' . $suffix, $retryDef);
+        } else {
+            $container->setDefinition('sybase_orm.connection_manager' . $suffix, $connDef);
+        }
+
+        // 1b. HookDispatcher (per-connection so connectionName and isolated failure logging stay scoped)
+        $hookDef = new Definition(HookDispatcher::class, [
+            new Reference(MetadataReaderInterface::class),
+            $loggerRef,
+            $name,
+        ]);
+        $hookDef->setPublic(false);
+        $container->setDefinition('sybase_orm.hook_dispatcher' . $suffix, $hookDef);
 
         // 2. IdentityMap (per-connection)
         $imDef = new Definition(IdentityMap::class);
@@ -581,7 +627,7 @@ final class SybaseORMExtension extends Extension
             new Reference(DialectInterface::class),
             new Reference(TypeCasterInterface::class),
             new Reference('sybase_orm.identity_map' . $suffix),
-            new Reference(HookDispatcher::class),
+            new Reference('sybase_orm.hook_dispatcher' . $suffix),
         ];
         if (class_exists(EntityValidator::class)) {
             $uowArgs[] = new Reference(EntityValidator::class);
@@ -602,7 +648,7 @@ final class SybaseORMExtension extends Extension
             new Reference('sybase_orm.hydrator' . $suffix),
             new Reference('sybase_orm.unit_of_work' . $suffix),
             new Reference('sybase_orm.identity_map' . $suffix),
-            new Reference(HookDispatcher::class),
+            new Reference('sybase_orm.hook_dispatcher' . $suffix),
             new Reference('sybase_orm.cache_manager' . $suffix),
             $loggerRef,
         ]);
@@ -610,12 +656,28 @@ final class SybaseORMExtension extends Extension
         $emDef->addMethodCall('setEntityDirectories', [$globalConfig['entity_directories']]);
         // Bind each EntityManager to its connection name so entity discovery and operations are isolated per connection
         $emDef->addMethodCall('setConnectionName', [$name]);
+
+        foreach ($globalConfig['oql_functions'] ?? [] as $fnName => $sqlTemplate) {
+            $emDef->addMethodCall('registerOqlFunction', [(string) $fnName, $sqlTemplate]);
+        }
+
         $container->setDefinition('sybase_orm.entity_manager' . $suffix, $emDef);
+
+        // 6b. Per-connection MigrationManager
+        $migDef = new Definition(MigrationManager::class, [
+            new Reference('sybase_orm.connection_manager' . $suffix),
+            new Reference(MetadataReaderInterface::class),
+            new Reference(DialectInterface::class),
+            $globalConfig['migrations_directory'],
+        ]);
+        $migDef->setPublic(false);
+        $container->setDefinition('sybase_orm.migration_manager' . $suffix, $migDef);
 
         // 7. Aliases for the default connection
         if ($isFirst) {
             $container->setAlias(ConnectionManagerInterface::class, 'sybase_orm.connection_manager' . $suffix);
             $container->setAlias(ConnectionManager::class, 'sybase_orm.connection_manager' . $suffix);
+            $container->setAlias(HookDispatcher::class, 'sybase_orm.hook_dispatcher' . $suffix);
             $container->setAlias(IdentityMapInterface::class, 'sybase_orm.identity_map' . $suffix);
             $container->setAlias(IdentityMap::class, 'sybase_orm.identity_map' . $suffix);
             $container->setAlias(CacheManagerInterface::class, 'sybase_orm.cache_manager' . $suffix);

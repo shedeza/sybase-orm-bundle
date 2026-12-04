@@ -68,6 +68,7 @@ final class Configuration implements ConfigurationInterface
                             ->defaultFalse()
                             ->info('Marca la conexión como solo lectura. Bloquea INSERT/UPDATE/DELETE y transacciones.')
                         ->end()
+                        ->append($this->createRetryNode())
                     ->end()
                     ->validate()
                         ->ifTrue(function (array $v) {
@@ -92,6 +93,7 @@ final class Configuration implements ConfigurationInterface
                             ->booleanNode('persistent')->defaultFalse()->end()
                             ->booleanNode('charset_conversion')->defaultFalse()->end()
                             ->booleanNode('read_only')->defaultFalse()->end()
+                            ->append($this->createRetryNode())
                         ->end()
                     ->end()
                 ->end()
@@ -175,8 +177,49 @@ final class Configuration implements ConfigurationInterface
                         ->end()
                     ->end()
                 ->end()
+                ->arrayNode('audit')
+                    ->addDefaultsIfNotSet()
+                    ->info('Automatic audit trail subscriber for #[Auditable] entities.')
+                    ->children()
+                        ->booleanNode('enabled')->defaultFalse()->end()
+                        ->enumNode('failure_policy')
+                            ->values(['propagate', 'isolate'])
+                            ->defaultValue('propagate')
+                            ->info('Failure handling policy for AuditSubscriber: "propagate" or "isolate".')
+                        ->end()
+                    ->end()
+                ->end()
+                ->arrayNode('custom_types')
+                    ->info('Custom column types implementing CustomTypeInterface (name => FQCN).')
+                    ->useAttributeAsKey('name')
+                    ->scalarPrototype()->end()
+                ->end()
+                ->arrayNode('oql_functions')
+                    ->info('Custom OQL SQL function templates (NAME => SQL template).')
+                    ->useAttributeAsKey('name')
+                    ->scalarPrototype()->end()
+                ->end()
             ->end();
 
         return $treeBuilder;
+    }
+
+    /**
+     * Builds the reusable `retry` configuration node for connection definitions.
+     */
+    private function createRetryNode(): \Symfony\Component\Config\Definition\Builder\ArrayNodeDefinition
+    {
+        $node = (new TreeBuilder('retry'))->getRootNode();
+        /** @var \Symfony\Component\Config\Definition\Builder\ArrayNodeDefinition $node */
+        $node
+            ->addDefaultsIfNotSet()
+            ->info('Automatic retry configuration on ConnectionLostException via RetryConnectionManager.')
+            ->children()
+                ->booleanNode('enabled')->defaultFalse()->end()
+                ->integerNode('max_retries')->min(1)->defaultValue(3)->end()
+                ->integerNode('delay_ms')->min(0)->defaultValue(100)->end()
+            ->end();
+
+        return $node;
     }
 }
