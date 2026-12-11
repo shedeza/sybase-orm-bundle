@@ -148,8 +148,8 @@ final class SybaseORMExtension extends Extension
     /**
      * Factory to create ConnectionManager from a URL string.
      *
-     * Combines the YAML `read_only` flag with any `?read_only=` query parameter
-     * using restrictive OR logic so neither source can silently disable read-only mode.
+     * Combines the YAML `read_only` and `strict_cursors` flags with any query parameters
+     * using restrictive OR logic so neither source can silently disable them.
      */
     public static function createConnectionManagerFromUrl(
         string $url,
@@ -157,6 +157,7 @@ final class SybaseORMExtension extends Extension
         ?LoggerInterface $logger = null,
         ?OrmInstrumentationInterface $instrumentation = null,
         bool $readOnly = false,
+        bool $strictCursors = false,
     ): ConnectionManager {
         $config = ConnectionUrlParser::parse($url);
 
@@ -167,6 +168,11 @@ final class SybaseORMExtension extends Extension
         // Restrictive merge: YAML read_only: true or URL ?read_only=true enforces read-only mode
         if ($readOnly) {
             $config['read_only'] = true;
+        }
+
+        // Restrictive merge: YAML strict_cursors: true or URL ?strict_cursors=true enforces strict cursors
+        if ($strictCursors) {
+            $config['strict_cursors'] = true;
         }
 
         return new ConnectionManager($config, $logger, $instrumentation);
@@ -527,6 +533,7 @@ final class SybaseORMExtension extends Extension
                 $loggerRef,
                 $instrumentationRef,
                 $connectionConfig['read_only'] ?? false,
+                $connectionConfig['strict_cursors'] ?? false,
             ]);
         } else {
             $connConfig = [
@@ -539,6 +546,7 @@ final class SybaseORMExtension extends Extension
                 'persistent' => $connectionConfig['persistent'],
                 'charset_conversion' => $connectionConfig['charset_conversion'] ?? false,
                 'read_only' => $connectionConfig['read_only'] ?? false,
+                'strict_cursors' => $connectionConfig['strict_cursors'] ?? false,
             ];
             $connDef = new Definition(ConnectionManager::class, [$connConfig, $loggerRef, $instrumentationRef]);
         }

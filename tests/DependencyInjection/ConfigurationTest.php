@@ -152,5 +152,6 @@ final class ConfigurationTest extends TestCase
         $this->assertFalse($config['connection']['persistent']);
         $this->assertFalse($config['connection']['charset_conversion']);
         $this->assertFalse($config['connection']['read_only']);
+        $this->assertFalse($config['connection']['strict_cursors']);
     }
 }

@@ -527,6 +527,43 @@ final class SybaseORMExtensionTest extends TestCase
         }
     }
 
+    public function testUrlConnectionMergesYamlAndQueryStringStrictCursors(): void
+    {
+        $this->extension->load([
+            [
+                'connections' => [
+                    'yaml_only' => [
+                        'url' => 'sybase://sa:pass@localhost:5000/db1',
+                        'strict_cursors' => true,
+                    ],
+                    'url_only' => [
+                        'url' => 'sybase://sa:pass@localhost:5000/db2?strict_cursors=true',
+                        'strict_cursors' => false,
+                    ],
+                    'neither' => [
+                        'url' => 'sybase://sa:pass@localhost:5000/db3',
+                    ],
+                ],
+            ],
+        ], $this->container);
+
+        $this->container->getDefinition('sybase_orm.connection_manager.yaml_only')->setPublic(true);
+        $this->container->getDefinition('sybase_orm.connection_manager.url_only')->setPublic(true);
+        $this->container->getDefinition('sybase_orm.connection_manager.neither')->setPublic(true);
+        $this->container->compile();
+
+        /** @var ConnectionManager $cmYaml */
+        $cmYaml = $this->container->get('sybase_orm.connection_manager.yaml_only');
+        /** @var ConnectionManager $cmUrl */
+        $cmUrl = $this->container->get('sybase_orm.connection_manager.url_only');
+        /** @var ConnectionManager $cmNeither */
+        $cmNeither = $this->container->get('sybase_orm.connection_manager.neither');
+
+        $this->assertTrue($cmYaml->getConfigSafe()['strict_cursors']);
+        $this->assertTrue($cmUrl->getConfigSafe()['strict_cursors']);
+        $this->assertFalse($cmNeither->getConfigSafe()['strict_cursors']);
+    }
+
     private function loadWithDefaultConnection(): void
     {
         $this->extension->load([
