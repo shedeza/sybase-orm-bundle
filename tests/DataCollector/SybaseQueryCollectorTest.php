@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace SybaseORM\Bundle\Tests\DataCollector;
 
+use DateTimeImmutable;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
+use SybaseORM\Bundle\DataCollector\BacktraceInstrumentationDecorator;
 use SybaseORM\Bundle\DataCollector\SybaseQueryCollector;
 use SybaseORM\Instrumentation\InstrumentationCollector;
 use Symfony\Component\HttpFoundation\Request;
@@ -38,6 +41,8 @@ final class SybaseQueryCollectorTest extends TestCase
         $this->assertSame(0, $this->collector->getIdentityHits());
         $this->assertSame(0, $this->collector->getLazyLoads());
         $this->assertFalse($this->collector->hasWarnings());
+        $this->assertFalse($this->collector->hasErrors());
+        $this->assertSame(0, $this->collector->getErrorCount());
     }
 
     public function testQueryTracking(): void
@@ -231,5 +236,87 @@ final class SybaseQueryCollectorTest extends TestCase
         $this->collector->lateCollect();
 
         $this->assertFalse($this->collector->hasWarnings());
+        $this->assertFalse($this->collector->hasErrors());
+        $this->assertSame(0, $this->collector->getErrorCount());
+    }
+
+    public function testQueryErrorTracking(): void
+    {
+        $sql = 'BEGIN TRANSACTION';
+        $this->instrumentation->onQueryStart($sql, [], 'default');
+        $this->instrumentation->onQueryError(
+            $sql,
+            [],
+            'default',
+            1.25,
+            new RuntimeException('Attempt to initiate a new Adaptive Server operation with results pending.', 20019),
+        );
+
+        $this->collector->collect(new Request(), new Response());
+        $this->collector->lateCollect();
+
+        $this->assertTrue($this->collector->hasErrors());
+        $this->assertSame(1, $this->collector->getErrorCount());
+
+        $errors = $this->collector->getErrors();
+        $this->assertCount(1, $errors);
+        $this->assertSame($sql, $errors[0]['sql']);
+        $this->assertSame('default', $errors[0]['connection']);
+        $this->assertSame(RuntimeException::class, $errors[0]['exception_class']);
+        $this->assertSame(20019, $errors[0]['code']);
+        $this->assertStringContainsString('results pending', $errors[0]['message']);
+
+        $this->collector->reset();
+        $this->assertFalse($this->collector->hasErrors());
+        $this->assertSame([], $this->collector->getErrors());
+    }
+
+    public function testUnclosedQueryTriggersWarning(): void
+    {
+        $this->instrumentation->onQueryStart('SELECT * FROM pendiente', [], 'default');
+
+        $this->collector->collect(new Request(), new Response());
+        $this->collector->lateCollect();
+
+        $this->assertTrue($this->collector->hasWarnings());
+        $unclosed = $this->collector->getUnclosedQueries();
+        $this->assertCount(1, $unclosed);
+        $this->assertSame('SELECT * FROM pendiente', $unclosed[0]['sql']);
+    }
+
+    public function testFormatRunnableSqlInterpolatesPositionalAndNamedParams(): void
+    {
+        $date = new DateTimeImmutable('2026-12-11 10:30:00.123');
+        $sql = "SELECT * FROM users WHERE name = ? AND note = 'why?' AND active = ? AND deleted_at = ? AND created_at = ?";
+        $runnable = $this->collector->formatRunnableSql($sql, ["O'Brien", true, null, $date]);
+
+        $this->assertSame(
+            "SELECT * FROM users WHERE name = 'O''Brien' AND note = 'why?' AND active = 1 AND deleted_at = NULL AND created_at = '2026-12-11 10:30:00.123'",
+            $runnable,
+        );
+
+        $named = $this->collector->formatRunnableSql(
+            'SELECT * FROM users WHERE id = :id AND status = :status',
+            ['id' => 42, 'status' => 'active'],
+        );
+        $this->assertSame("SELECT * FROM users WHERE id = 42 AND status = 'active'", $named);
+    }
+
+    public function testBacktraceDecoratorCapturesCallerFileAndLine(): void
+    {
+        $decorator = new BacktraceInstrumentationDecorator($this->instrumentation);
+        $collector = new SybaseQueryCollector($this->instrumentation, $decorator);
+
+        $expectedLine = __LINE__ + 1;
+        $decorator->onQueryStart('SELECT 1', [], 'default');
+        $decorator->onQueryEnd('SELECT 1', [], 'default', 0.5);
+
+        $collector->collect(new Request(), new Response());
+        $collector->lateCollect();
+
+        $queries = $collector->getQueries();
+        $this->assertCount(1, $queries);
+        $this->assertSame(__FILE__, $queries[0]['source']['file'] ?? null);
+        $this->assertSame($expectedLine, $queries[0]['source']['line'] ?? null);
     }
 }

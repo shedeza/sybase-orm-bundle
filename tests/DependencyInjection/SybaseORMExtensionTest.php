@@ -460,6 +460,65 @@ final class SybaseORMExtensionTest extends TestCase
         $this->assertSame('sybase_orm.hook_dispatcher.default', (string) $firstCall[1][0]);
     }
 
+    public function testProfilerCollectBacktraceRegistersDecorator(): void
+    {
+        $this->extension->load([
+            [
+                'connection' => ['url' => 'sybase://sa:pass@localhost:5000/testdb'],
+                'profiler' => ['collect_backtrace' => true],
+            ],
+        ], $this->container);
+
+        $this->assertTrue($this->container->hasDefinition(\SybaseORM\Bundle\DataCollector\BacktraceInstrumentationDecorator::class));
+        $this->assertSame(
+            \SybaseORM\Bundle\DataCollector\BacktraceInstrumentationDecorator::class,
+            (string) $this->container->getAlias(OrmInstrumentationInterface::class),
+        );
+
+        $collectorDef = $this->container->getDefinition(\SybaseORM\Bundle\DataCollector\SybaseQueryCollector::class);
+        $this->assertCount(2, $collectorDef->getArguments());
+    }
+
+    public function testValkeySecondLevelCacheIsRegistered(): void
+    {
+        $this->extension->load([
+            [
+                'connection' => ['url' => 'sybase://sa:pass@localhost:5000/testdb'],
+                'cache' => [
+                    'enabled' => true,
+                    'adapter' => 'valkey',
+                    'prefix' => 'test:',
+                ],
+                'valkey' => [
+                    'host' => '127.0.0.1',
+                    'port' => 6379,
+                ],
+            ],
+        ], $this->container);
+
+        $this->assertTrue($this->container->hasDefinition('sybase_orm.valkey.default'));
+        $this->assertTrue($this->container->hasDefinition('sybase_orm.cache_adapter.default'));
+        $adapterDef = $this->container->getDefinition('sybase_orm.cache_adapter.default');
+        $this->assertSame(\SybaseORM\Cache\ValkeyCacheAdapter::class, $adapterDef->getClass());
+    }
+
+    public function testMonologLoggerChannelTagIsApplied(): void
+    {
+        $this->loadWithDefaultConnection();
+
+        foreach ([
+            'sybase_orm.connection_manager.default',
+            'sybase_orm.hook_dispatcher.default',
+            'sybase_orm.cache_manager.default',
+            'sybase_orm.entity_manager.default',
+        ] as $serviceId) {
+            $def = $this->container->getDefinition($serviceId);
+            $this->assertTrue($def->hasTag('monolog.logger'), \sprintf('%s should have monolog.logger tag', $serviceId));
+            $tags = $def->getTag('monolog.logger');
+            $this->assertSame('sybase_orm', $tags[0]['channel'] ?? null);
+        }
+    }
+
     private function loadWithDefaultConnection(): void
     {
         $this->extension->load([

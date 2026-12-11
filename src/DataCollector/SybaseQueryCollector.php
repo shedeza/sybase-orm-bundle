@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace SybaseORM\Bundle\DataCollector;
 
+use DateTimeInterface;
 use SybaseORM\Instrumentation\InstrumentationCollector;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -20,10 +21,14 @@ use Throwable;
 final class SybaseQueryCollector extends DataCollector implements LateDataCollectorInterface
 {
     private InstrumentationCollector $instrumentation;
+    private ?BacktraceInstrumentationDecorator $backtraceDecorator;
 
-    public function __construct(InstrumentationCollector $instrumentation)
-    {
+    public function __construct(
+        InstrumentationCollector $instrumentation,
+        ?BacktraceInstrumentationDecorator $backtraceDecorator = null,
+    ) {
         $this->instrumentation = $instrumentation;
+        $this->backtraceDecorator = $backtraceDecorator;
     }
 
     public function getName(): string
@@ -40,17 +45,43 @@ final class SybaseQueryCollector extends DataCollector implements LateDataCollec
     {
         $stats = $this->instrumentation->getStats();
         $queries = $this->instrumentation->getQueries();
+        $errors = $this->instrumentation->getErrors();
 
-        // Clone params for VarDumper (profiler_dump() requires Data objects)
-        $clonedQueries = array_map(function (array $query): array {
-            $query['params'] = $this->cloneVar($query['params']);
+        $unclosedQueries = [];
+        $clonedQueries = [];
 
-            return $query;
-        }, $queries);
+        foreach ($queries as $index => $query) {
+            $rawParams = $query['params'];
+            $query['runnable_sql'] = $this->formatRunnableSql($query['sql'], $rawParams);
+            $query['source'] = $this->backtraceDecorator?->getQuerySource($index);
+
+            if ($query['time_ms'] === null) {
+                $unclosedQueries[] = [
+                    'sql' => $query['sql'],
+                    'connection' => $query['connection'],
+                    'source' => $query['source'],
+                ];
+            }
+
+            // Clone params for VarDumper (profiler_dump() requires Data objects)
+            $query['params'] = $this->cloneVar($rawParams);
+            $clonedQueries[] = $query;
+        }
+
+        $clonedErrors = array_map(function (array $error): array {
+            $rawParams = $error['params'];
+            $error['runnable_sql'] = $this->formatRunnableSql($error['sql'], $rawParams);
+            $error['params'] = $this->cloneVar($rawParams);
+
+            return $error;
+        }, $errors);
 
         $this->data = [
             'queries' => $clonedQueries,
+            'errors' => $clonedErrors,
+            'unclosed_queries' => $unclosedQueries,
             'query_count' => $stats['query_count'],
+            'error_count' => $stats['error_count'],
             'total_time' => $stats['total_query_time_ms'],
             'total_flush_time' => $stats['total_flush_time_ms'],
             'hydrations' => $stats['hydrations'],
@@ -74,6 +105,7 @@ final class SybaseQueryCollector extends DataCollector implements LateDataCollec
     {
         $this->data = [];
         $this->instrumentation->reset();
+        $this->backtraceDecorator?->reset();
     }
 
     // ── Accessors for Twig template ─────────────────────────────────
@@ -168,12 +200,107 @@ final class SybaseQueryCollector extends DataCollector implements LateDataCollec
         return $this->data['slow_queries'] ?? [];
     }
 
+    public function getErrors(): array
+    {
+        return $this->data['errors'] ?? [];
+    }
+
+    public function getErrorCount(): int
+    {
+        return $this->data['error_count'] ?? 0;
+    }
+
+    public function hasErrors(): bool
+    {
+        return $this->getErrorCount() > 0;
+    }
+
+    public function getUnclosedQueries(): array
+    {
+        return $this->data['unclosed_queries'] ?? [];
+    }
+
     public function hasWarnings(): bool
     {
         return !empty($this->data['duplicate_queries'])
             || !empty($this->data['slow_queries'])
+            || !empty($this->data['unclosed_queries'])
             || ($this->data['lazy_loads'] ?? 0) > 5
             || ($this->data['rollbacks'] ?? 0) > 0;
+    }
+
+    /**
+     * Interpolates positional (?) and named (:param) placeholders for debugging in isql/tsql.
+     *
+     * @param array<int|string, mixed> $params
+     */
+    public function formatRunnableSql(string $sql, array $params): string
+    {
+        if (empty($params)) {
+            return $sql;
+        }
+
+        // Named parameters (string keys)
+        if (!array_is_list($params)) {
+            foreach ($params as $key => $value) {
+                $placeholder = str_starts_with((string) $key, ':') ? (string) $key : ':' . $key;
+                $sql = str_replace($placeholder, $this->quoteParam($value), $sql);
+            }
+
+            return $sql;
+        }
+
+        // Positional (?) parameters outside single-quoted string literals
+        $result = '';
+        $inString = false;
+        $length = \strlen($sql);
+        $paramIndex = 0;
+
+        for ($i = 0; $i < $length; $i++) {
+            $char = $sql[$i];
+
+            if ($char === "'") {
+                if ($inString && ($i + 1 < $length) && $sql[$i + 1] === "'") {
+                    $result .= "''";
+                    $i++;
+                    continue;
+                }
+                $inString = !$inString;
+                $result .= $char;
+                continue;
+            }
+
+            if (!$inString && $char === '?' && \array_key_exists($paramIndex, $params)) {
+                $result .= $this->quoteParam($params[$paramIndex]);
+                $paramIndex++;
+                continue;
+            }
+
+            $result .= $char;
+        }
+
+        return $result;
+    }
+
+    private function quoteParam(mixed $value): string
+    {
+        if ($value === null) {
+            return 'NULL';
+        }
+
+        if (\is_bool($value)) {
+            return $value ? '1' : '0';
+        }
+
+        if (\is_int($value) || \is_float($value)) {
+            return (string) $value;
+        }
+
+        if ($value instanceof DateTimeInterface) {
+            return "'" . $value->format('Y-m-d H:i:s.v') . "'";
+        }
+
+        return "'" . str_replace("'", "''", (string) $value) . "'";
     }
 
     // ── Internal analysis ───────────────────────────────────────────

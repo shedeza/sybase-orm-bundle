@@ -4,16 +4,16 @@ declare(strict_types=1);
 
 namespace SybaseORM\Bundle\DependencyInjection;
 
-use LogicException;
+use Predis\Client as ValkeyClient;
 use Psr\Log\LoggerInterface;
-use Redis;
 use SybaseORM\Bundle\CacheWarmer\ProxyCacheWarmer;
 use SybaseORM\Bundle\Command\InstallCommand;
 use SybaseORM\Bundle\Command\ProxyGenerateCommand;
+use SybaseORM\Bundle\DataCollector\BacktraceInstrumentationDecorator;
 use SybaseORM\Bundle\DataCollector\SybaseQueryCollector;
 use SybaseORM\Cache\CacheManager;
 use SybaseORM\Cache\CacheManagerInterface;
-use SybaseORM\Cache\RedisCacheAdapter;
+use SybaseORM\Cache\ValkeyCacheAdapter;
 use SybaseORM\Connection\ConnectionManager;
 use SybaseORM\Connection\ConnectionManagerInterface;
 use SybaseORM\Connection\ConnectionUrlParser;
@@ -80,7 +80,7 @@ final class SybaseORMExtension extends Extension
         $this->registerTypeCaster($container, $config);
         $this->registerMetadataReader($container, $config);
         $this->registerProxyGenerator($container, $config);
-        $this->registerInstrumentation($container);
+        $this->registerInstrumentation($container, $config);
         $this->registerHookDispatcherAutoconfiguration($container, $config);
         $this->registerInheritanceHandler($container);
         $this->registerEntityValidator($container);
@@ -173,41 +173,33 @@ final class SybaseORMExtension extends Extension
     }
 
     /**
-     * Factory to create a Redis connection for the second-level cache.
+     * Factory to create a Predis Valkey client for the second-level cache.
      */
-    public static function createRedisConnection(
+    public static function createValkeyClient(
         string $host = '127.0.0.1',
         int $port = 6379,
         ?string $password = null,
         int $database = 0,
         float $timeout = 2.0,
         ?string $dsn = null,
-    ): Redis {
-        if (!class_exists(Redis::class)) {
-            throw new LogicException('The Redis PHP extension is required to use the Redis cache. Please install it.');
-        }
-
-        $redis = new Redis();
-
+    ): ValkeyClient {
         if ($dsn !== null) {
-            $parts = parse_url($dsn);
-            $host = $parts['host'] ?? $host;
-            $port = $parts['port'] ?? $port;
-            $password = $parts['pass'] ?? $password;
-            $database = isset($parts['path']) ? (int) ltrim($parts['path'], '/') : $database;
+            return new ValkeyClient($dsn, ['parameters' => ['timeout' => $timeout]]);
         }
 
-        $redis->connect($host, $port, $timeout);
+        $parameters = [
+            'scheme' => 'tcp',
+            'host' => $host,
+            'port' => $port,
+            'database' => $database,
+            'timeout' => $timeout,
+        ];
 
         if ($password !== null && $password !== '') {
-            $redis->auth($password);
+            $parameters['password'] = $password;
         }
 
-        if ($database !== 0) {
-            $redis->select($database);
-        }
-
-        return $redis;
+        return new ValkeyClient($parameters);
     }
 
     // ── Service registration ────────────────────────────────────────
@@ -265,7 +257,7 @@ final class SybaseORMExtension extends Extension
      *
      * In production: uses NullInstrumentation (zero overhead).
      */
-    private function registerInstrumentation(ContainerBuilder $container): void
+    private function registerInstrumentation(ContainerBuilder $container, array $config): void
     {
         $profilerAvailable = class_exists('Symfony\\Bundle\\WebProfilerBundle\\WebProfilerBundle');
 
@@ -275,19 +267,30 @@ final class SybaseORMExtension extends Extension
             $instrDef->setPublic(false);
             $container->setDefinition(InstrumentationCollector::class, $instrDef);
 
+            $collectBacktrace = (bool) ($config['profiler']['collect_backtrace'] ?? false);
+            $collectorArgs = [new Reference(InstrumentationCollector::class)];
+
+            if ($collectBacktrace) {
+                $backtraceDef = new Definition(BacktraceInstrumentationDecorator::class, [
+                    new Reference(InstrumentationCollector::class),
+                ]);
+                $backtraceDef->setPublic(false);
+                $container->setDefinition(BacktraceInstrumentationDecorator::class, $backtraceDef);
+
+                $collectorArgs[] = new Reference(BacktraceInstrumentationDecorator::class);
+                $container->setAlias(OrmInstrumentationInterface::class, BacktraceInstrumentationDecorator::class);
+            } else {
+                $container->setAlias(OrmInstrumentationInterface::class, InstrumentationCollector::class);
+            }
+
             // Register DataCollector — reads from InstrumentationCollector for the profiler
-            $collectorDef = new Definition(SybaseQueryCollector::class, [
-                new Reference(InstrumentationCollector::class),
-            ]);
+            $collectorDef = new Definition(SybaseQueryCollector::class, $collectorArgs);
             $collectorDef->addTag('data_collector', [
                 'template' => '@SybaseORM/Collector/sybase_orm.html.twig',
                 'id' => 'sybase_orm',
             ]);
             $collectorDef->setPublic(false);
             $container->setDefinition(SybaseQueryCollector::class, $collectorDef);
-
-            // Alias the interface to the collector (for ConnectionManager injection)
-            $container->setAlias(OrmInstrumentationInterface::class, InstrumentationCollector::class);
         } else {
             // Production: null instrumentation (zero overhead)
             $nullDef = new Definition(NullInstrumentation::class);
@@ -535,6 +538,7 @@ final class SybaseORMExtension extends Extension
             $connDef = new Definition(ConnectionManager::class, [$connConfig, $loggerRef, $instrumentationRef]);
         }
         $connDef->setPublic(false);
+        $connDef->addTag('monolog.logger', ['channel' => 'sybase_orm']);
         $connDef->addMethodCall('setHookDispatcher', [new Reference('sybase_orm.hook_dispatcher' . $suffix)]);
 
         $retryConfig = $connectionConfig['retry'] ?? [];
@@ -549,6 +553,7 @@ final class SybaseORMExtension extends Extension
                 $loggerRef,
             ]);
             $retryDef->setPublic(false);
+            $retryDef->addTag('monolog.logger', ['channel' => 'sybase_orm']);
             $container->setDefinition('sybase_orm.connection_manager' . $suffix, $retryDef);
         } else {
             $container->setDefinition('sybase_orm.connection_manager' . $suffix, $connDef);
@@ -561,6 +566,7 @@ final class SybaseORMExtension extends Extension
             $name,
         ]);
         $hookDef->setPublic(false);
+        $hookDef->addTag('monolog.logger', ['channel' => 'sybase_orm']);
         $container->setDefinition('sybase_orm.hook_dispatcher' . $suffix, $hookDef);
 
         // 2. IdentityMap (per-connection)
@@ -568,27 +574,31 @@ final class SybaseORMExtension extends Extension
         $imDef->setPublic(false);
         $container->setDefinition('sybase_orm.identity_map' . $suffix, $imDef);
 
-        // 3. CacheManager with optional Redis second-level cache
+        // 3. CacheManager with optional Valkey second-level cache
         $cacheConfig = $globalConfig['cache'] ?? [];
-        $redisConfig = $globalConfig['redis'] ?? [];
+        $adapter = $cacheConfig['adapter'] ?? null;
         $secondLevelRef = null;
 
-        if (($cacheConfig['enabled'] ?? false) && ($cacheConfig['adapter'] ?? null) === 'redis') {
-            $redisDef = new Definition(Redis::class);
-            $redisDef->setPublic(false);
-            $redisDef->setFactory([self::class, 'createRedisConnection']);
-            $redisDef->setArguments([
-                $redisConfig['host'] ?? '127.0.0.1',
-                $redisConfig['port'] ?? 6379,
-                $redisConfig['password'] ?? null,
-                $redisConfig['database'] ?? 0,
-                $redisConfig['timeout'] ?? 2.0,
-                $redisConfig['dsn'] ?? null,
-            ]);
-            $container->setDefinition('sybase_orm.redis' . $suffix, $redisDef);
+        if (($cacheConfig['enabled'] ?? false) && \in_array($adapter, ['valkey', 'redis'], true)) {
+            $valkeyConfig = ($adapter === 'valkey')
+                ? ($globalConfig['valkey'] ?? $globalConfig['redis'] ?? [])
+                : ($globalConfig['redis'] ?? $globalConfig['valkey'] ?? []);
 
-            $adapterDef = new Definition(RedisCacheAdapter::class, [
-                new Reference('sybase_orm.redis' . $suffix),
+            $valkeyDef = new Definition(ValkeyClient::class);
+            $valkeyDef->setPublic(false);
+            $valkeyDef->setFactory([self::class, 'createValkeyClient']);
+            $valkeyDef->setArguments([
+                $valkeyConfig['host'] ?? '127.0.0.1',
+                $valkeyConfig['port'] ?? 6379,
+                $valkeyConfig['password'] ?? null,
+                $valkeyConfig['database'] ?? 0,
+                $valkeyConfig['timeout'] ?? 2.0,
+                $valkeyConfig['dsn'] ?? null,
+            ]);
+            $container->setDefinition('sybase_orm.valkey' . $suffix, $valkeyDef);
+
+            $adapterDef = new Definition(ValkeyCacheAdapter::class, [
+                new Reference('sybase_orm.valkey' . $suffix),
                 $cacheConfig['prefix'] ?? 'sybase_orm:',
             ]);
             $adapterDef->setPublic(false);
@@ -604,6 +614,7 @@ final class SybaseORMExtension extends Extension
             $cacheConfig['cooldown_seconds'] ?? 60,
         ]);
         $cacheDef->setPublic(false);
+        $cacheDef->addTag('monolog.logger', ['channel' => 'sybase_orm']);
         $container->setDefinition('sybase_orm.cache_manager' . $suffix, $cacheDef);
 
         // 4. Hydrator (per-connection)
@@ -657,6 +668,7 @@ final class SybaseORMExtension extends Extension
             $loggerRef,
         ]);
         $emDef->setPublic(true);
+        $emDef->addTag('monolog.logger', ['channel' => 'sybase_orm']);
         $emDef->addMethodCall('setEntityDirectories', [$globalConfig['entity_directories']]);
         // Bind each EntityManager to its connection name so entity discovery and operations are isolated per connection
         $emDef->addMethodCall('setConnectionName', [$name]);
