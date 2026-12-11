@@ -53,10 +53,16 @@
             <span class="sf-toolbar-status sf-toolbar-status-red">{{ collector.errorCount }}</span>
         </div>
         {% endif %}
-        {% if collector.unclosedQueries|length > 0 %}
+        {% if collector.pendingCursorsClosed|length > 0 %}
         <div class="sf-toolbar-info-piece">
-            <b>Unclosed cursors</b>
-            <span class="sf-toolbar-status sf-toolbar-status-yellow">{{ collector.unclosedQueries|length }}</span>
+            <b>Pending cursors</b>
+            <span class="sf-toolbar-status sf-toolbar-status-yellow">{{ collector.pendingCursorsClosed|length }}</span>
+        </div>
+        {% endif %}
+        {% if collector.incompleteQueries|length > 0 %}
+        <div class="sf-toolbar-info-piece">
+            <b>Incomplete queries</b>
+            <span class="sf-toolbar-status sf-toolbar-status-yellow">{{ collector.incompleteQueries|length }}</span>
         </div>
         {% endif %}
         {% if collector.slowQueries|length > 0 %}
@@ -236,12 +242,46 @@
     {% endif %}
 
     {# ── Warnings ── #}
-    {% if collector.unclosedQueries|length > 0 %}
+    {% if collector.pendingCursorsClosed|length > 0 %}
     <h3>
         <span class="label label-status-warning">⚠</span>
-        Unclosed Cursors / Incomplete Queries ({{ collector.unclosedQueries|length }})
+        Pending Cursors Closed Automatically ({{ collector.pendingCursorsClosed|length }})
     </h3>
-    <p class="text-muted">Queries that started without completing (missing <code>closeCursor()</code> or interrupted execution).</p>
+    <p class="text-muted">Cursors from <code>executeQuery()</code> that remained open before a subsequent operation. Rows marked in red were still actively reading (truncated nested query).</p>
+    <table>
+        <thead>
+            <tr>
+                <th>#</th>
+                <th>Open SQL</th>
+                <th>Next Operation</th>
+                <th>State</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for cursor in collector.pendingCursorsClosed %}
+            <tr class="{{ cursor.was_reading ? 'status-error' : '' }}">
+                <td>{{ loop.index }}</td>
+                <td><code>{{ cursor.open_sql }}</code></td>
+                <td><code>{{ cursor.next_operation }}</code></td>
+                <td>
+                    {% if cursor.was_reading %}
+                        <span class="label label-status-error">Truncated while reading</span>
+                    {% else %}
+                        <span class="label label-status-warning">Unclosed</span>
+                    {% endif %}
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% endif %}
+
+    {% if collector.incompleteQueries|length > 0 %}
+    <h3>
+        <span class="label label-status-warning">⚠</span>
+        Incomplete Queries ({{ collector.incompleteQueries|length }})
+    </h3>
+    <p class="text-muted">Queries that started without completing <code>execute()</code>.</p>
     <table>
         <thead>
             <tr>
@@ -252,14 +292,14 @@
             </tr>
         </thead>
         <tbody>
-            {% for unclosed in collector.unclosedQueries %}
+            {% for incomplete in collector.incompleteQueries %}
             <tr>
                 <td>{{ loop.index }}</td>
-                <td>{{ unclosed.connection }}</td>
-                <td><code>{{ unclosed.sql }}</code></td>
+                <td>{{ incomplete.connection }}</td>
+                <td><code>{{ incomplete.sql }}</code></td>
                 <td>
-                    {% if unclosed.source is defined and unclosed.source is not null %}
-                        <a href="{{ unclosed.source.file|file_link(unclosed.source.line) }}">{{ unclosed.source.file }}:{{ unclosed.source.line }}</a>
+                    {% if incomplete.source is defined and incomplete.source is not null %}
+                        <a href="{{ incomplete.source.file|file_link(incomplete.source.line) }}">{{ incomplete.source.file }}:{{ incomplete.source.line }}</a>
                     {% else %}
                         <em>n/a</em>
                     {% endif %}
@@ -314,6 +354,7 @@
                 <th>#</th>
                 <th>SQL</th>
                 <th>Connection</th>
+                <th class="text-right">Rows</th>
                 <th class="text-right">Time (ms)</th>
             </tr>
         </thead>
@@ -346,6 +387,7 @@
                 <th>SQL</th>
                 <th>Parameters</th>
                 <th>Connection</th>
+                <th class="text-right">Rows</th>
                 <th class="text-right">Time (ms)</th>
             </tr>
         </thead>
@@ -378,6 +420,7 @@
                     {% endif %}
                 </td>
                 <td>{{ query.connection }}</td>
+                <td class="text-right">{{ query.row_count is defined ? query.row_count : '—' }}</td>
                 <td class="text-right">{{ '%0.2f'|format(query.time_ms ?? 0) }}</td>
             </tr>
             {% endfor %}

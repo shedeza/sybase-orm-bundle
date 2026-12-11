@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace SybaseORM\Bundle\DataCollector;
 
 use SybaseORM\Instrumentation\InstrumentationCollector;
+use SybaseORM\Instrumentation\OrmCursorInstrumentationInterface;
 use SybaseORM\Instrumentation\OrmQueryErrorInstrumentationInterface;
 use Throwable;
 
@@ -15,14 +16,26 @@ use Throwable;
  * Enabled only when `sybase_orm.profiler.collect_backtrace` is true so there is
  * zero backtrace overhead by default.
  */
-final class BacktraceInstrumentationDecorator implements OrmQueryErrorInstrumentationInterface
+final class BacktraceInstrumentationDecorator implements OrmQueryErrorInstrumentationInterface, OrmCursorInstrumentationInterface
 {
     /** @var array<int, array{file: string, line: int}|null> */
     private array $querySources = [];
 
+    /** @var string[] */
+    private array $normalizedExcludes;
+
+    /**
+     * @param string[] $excludedPaths Path substrings or prefixes to skip (e.g. cache_dir, proxy_directory, adapters).
+     */
     public function __construct(
         private readonly InstrumentationCollector $inner,
-    ) {}
+        array $excludedPaths = [],
+    ) {
+        $this->normalizedExcludes = array_values(array_filter(array_map(
+            static fn(string $path): string => str_replace('\\', '/', $path),
+            $excludedPaths,
+        ), static fn(string $path): bool => $path !== ''));
+    }
 
     public function onQueryStart(string $sql, array $params, string $connection): void
     {
@@ -39,6 +52,16 @@ final class BacktraceInstrumentationDecorator implements OrmQueryErrorInstrument
     public function onQueryError(string $sql, array $params, string $connection, float $timeMs, Throwable $error): void
     {
         $this->inner->onQueryError($sql, $params, $connection, $timeMs, $error);
+    }
+
+    public function onPendingCursorClosed(string $openSql, string $nextOperation, bool $wasReading): void
+    {
+        $this->inner->onPendingCursorClosed($openSql, $nextOperation, $wasReading);
+    }
+
+    public function onQueryRowsFetched(string $sql, string $connection, int $rowCount, float $totalTimeMs): void
+    {
+        $this->inner->onQueryRowsFetched($sql, $connection, $rowCount, $totalTimeMs);
     }
 
     public function onEntityHydrated(string $entityClass, mixed $id): void
@@ -132,13 +155,14 @@ final class BacktraceInstrumentationDecorator implements OrmQueryErrorInstrument
     }
 
     /**
-     * Finds the first stack frame outside vendor/ and this bundle's DataCollector.
+     * Finds the first stack frame outside vendor/, cache/proxy directories, and configured exclusions.
      *
      * @return array{file: string, line: int}|null
      */
     private function resolveCallerFrame(): ?array
     {
-        $trace = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 25);
+        $trace = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS);
+        $selfFile = str_replace('\\', '/', __FILE__);
 
         foreach ($trace as $frame) {
             if (!isset($frame['file'], $frame['line'])) {
@@ -147,11 +171,19 @@ final class BacktraceInstrumentationDecorator implements OrmQueryErrorInstrument
 
             $file = str_replace('\\', '/', $frame['file']);
 
-            if ($file === str_replace('\\', '/', __FILE__)) {
+            if ($file === $selfFile || str_contains($file, '/vendor/')) {
                 continue;
             }
 
-            if (str_contains($file, '/vendor/')) {
+            $excluded = false;
+            foreach ($this->normalizedExcludes as $pattern) {
+                if (str_contains($file, $pattern)) {
+                    $excluded = true;
+                    break;
+                }
+            }
+
+            if ($excluded) {
                 continue;
             }
 

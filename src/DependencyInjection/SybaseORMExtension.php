@@ -271,8 +271,13 @@ final class SybaseORMExtension extends Extension
             $collectorArgs = [new Reference(InstrumentationCollector::class)];
 
             if ($collectBacktrace) {
+                $excludedPaths = array_merge(
+                    ['%kernel.cache_dir%', $config['proxy_directory']],
+                    $config['profiler']['backtrace_exclude'] ?? [],
+                );
                 $backtraceDef = new Definition(BacktraceInstrumentationDecorator::class, [
                     new Reference(InstrumentationCollector::class),
+                    $excludedPaths,
                 ]);
                 $backtraceDef->setPublic(false);
                 $container->setDefinition(BacktraceInstrumentationDecorator::class, $backtraceDef);

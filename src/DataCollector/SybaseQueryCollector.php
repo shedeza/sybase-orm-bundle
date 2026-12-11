@@ -46,8 +46,9 @@ final class SybaseQueryCollector extends DataCollector implements LateDataCollec
         $stats = $this->instrumentation->getStats();
         $queries = $this->instrumentation->getQueries();
         $errors = $this->instrumentation->getErrors();
+        $pendingCursorsClosed = $this->instrumentation->getPendingCursorsClosed();
 
-        $unclosedQueries = [];
+        $incompleteQueries = [];
         $clonedQueries = [];
 
         foreach ($queries as $index => $query) {
@@ -56,7 +57,7 @@ final class SybaseQueryCollector extends DataCollector implements LateDataCollec
             $query['source'] = $this->backtraceDecorator?->getQuerySource($index);
 
             if ($query['time_ms'] === null) {
-                $unclosedQueries[] = [
+                $incompleteQueries[] = [
                     'sql' => $query['sql'],
                     'connection' => $query['connection'],
                     'source' => $query['source'],
@@ -79,7 +80,8 @@ final class SybaseQueryCollector extends DataCollector implements LateDataCollec
         $this->data = [
             'queries' => $clonedQueries,
             'errors' => $clonedErrors,
-            'unclosed_queries' => $unclosedQueries,
+            'incomplete_queries' => $incompleteQueries,
+            'pending_cursors_closed' => $pendingCursorsClosed,
             'query_count' => $stats['query_count'],
             'error_count' => $stats['error_count'],
             'total_time' => $stats['total_query_time_ms'],
@@ -215,16 +217,22 @@ final class SybaseQueryCollector extends DataCollector implements LateDataCollec
         return $this->getErrorCount() > 0;
     }
 
-    public function getUnclosedQueries(): array
+    public function getIncompleteQueries(): array
     {
-        return $this->data['unclosed_queries'] ?? [];
+        return $this->data['incomplete_queries'] ?? [];
+    }
+
+    public function getPendingCursorsClosed(): array
+    {
+        return $this->data['pending_cursors_closed'] ?? [];
     }
 
     public function hasWarnings(): bool
     {
         return !empty($this->data['duplicate_queries'])
             || !empty($this->data['slow_queries'])
-            || !empty($this->data['unclosed_queries'])
+            || !empty($this->data['incomplete_queries'])
+            || !empty($this->data['pending_cursors_closed'])
             || ($this->data['lazy_loads'] ?? 0) > 5
             || ($this->data['rollbacks'] ?? 0) > 0;
     }

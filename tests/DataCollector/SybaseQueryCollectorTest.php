@@ -271,7 +271,7 @@ final class SybaseQueryCollectorTest extends TestCase
         $this->assertSame([], $this->collector->getErrors());
     }
 
-    public function testUnclosedQueryTriggersWarning(): void
+    public function testIncompleteQueryTriggersWarning(): void
     {
         $this->instrumentation->onQueryStart('SELECT * FROM pendiente', [], 'default');
 
@@ -279,9 +279,24 @@ final class SybaseQueryCollectorTest extends TestCase
         $this->collector->lateCollect();
 
         $this->assertTrue($this->collector->hasWarnings());
-        $unclosed = $this->collector->getUnclosedQueries();
-        $this->assertCount(1, $unclosed);
-        $this->assertSame('SELECT * FROM pendiente', $unclosed[0]['sql']);
+        $incomplete = $this->collector->getIncompleteQueries();
+        $this->assertCount(1, $incomplete);
+        $this->assertSame('SELECT * FROM pendiente', $incomplete[0]['sql']);
+    }
+
+    public function testPendingCursorClosedTriggersWarning(): void
+    {
+        $this->instrumentation->onPendingCursorClosed('SELECT TOP 5 id FROM items', 'beginTransaction', true);
+
+        $this->collector->collect(new Request(), new Response());
+        $this->collector->lateCollect();
+
+        $this->assertTrue($this->collector->hasWarnings());
+        $closed = $this->collector->getPendingCursorsClosed();
+        $this->assertCount(1, $closed);
+        $this->assertSame('SELECT TOP 5 id FROM items', $closed[0]['open_sql']);
+        $this->assertSame('beginTransaction', $closed[0]['next_operation']);
+        $this->assertTrue($closed[0]['was_reading']);
     }
 
     public function testFormatRunnableSqlInterpolatesPositionalAndNamedParams(): void
@@ -318,5 +333,22 @@ final class SybaseQueryCollectorTest extends TestCase
         $this->assertCount(1, $queries);
         $this->assertSame(__FILE__, $queries[0]['source']['file'] ?? null);
         $this->assertSame($expectedLine, $queries[0]['source']['line'] ?? null);
+    }
+
+    public function testBacktraceDecoratorExcludesConfiguredPaths(): void
+    {
+        $decorator = new BacktraceInstrumentationDecorator($this->instrumentation, [__FILE__]);
+        $collector = new SybaseQueryCollector($this->instrumentation, $decorator);
+
+        $decorator->onQueryStart('SELECT 1', [], 'default');
+        $decorator->onQueryEnd('SELECT 1', [], 'default', 0.5);
+
+        $collector->collect(new Request(), new Response());
+        $collector->lateCollect();
+
+        $queries = $collector->getQueries();
+        $this->assertCount(1, $queries);
+        // Should skip this test file and either resolve to a non-vendor parent or null
+        $this->assertNotSame(__FILE__, $queries[0]['source']['file'] ?? null);
     }
 }

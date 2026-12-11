@@ -465,11 +465,19 @@ final class SybaseORMExtensionTest extends TestCase
         $this->extension->load([
             [
                 'connection' => ['url' => 'sybase://sa:pass@localhost:5000/testdb'],
-                'profiler' => ['collect_backtrace' => true],
+                'profiler' => [
+                    'collect_backtrace' => true,
+                    'backtrace_exclude' => ['src/Infrastructure/Adapter/'],
+                ],
             ],
         ], $this->container);
 
         $this->assertTrue($this->container->hasDefinition(\SybaseORM\Bundle\DataCollector\BacktraceInstrumentationDecorator::class));
+        $backtraceDef = $this->container->getDefinition(\SybaseORM\Bundle\DataCollector\BacktraceInstrumentationDecorator::class);
+        $this->assertSame(
+            ['%kernel.cache_dir%', '%kernel.cache_dir%/sybase_orm/proxies', 'src/Infrastructure/Adapter/'],
+            $backtraceDef->getArgument(1),
+        );
         $this->assertSame(
             \SybaseORM\Bundle\DataCollector\BacktraceInstrumentationDecorator::class,
             (string) $this->container->getAlias(OrmInstrumentationInterface::class),
